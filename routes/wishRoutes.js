@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Wish = require('../models/Wish');
 const NotificationLog = require('../models/NotificationLog');
-const { sendWhatsAppMessage } = require('../services/whatsappService');
+const { sendWhatsAppMessage, applySendSuccessToLog } = require('../services/whatsappService');
 const { scheduleWishJob, removeWishJob } = require('../jobs/wishQueue');
 
 // @route   GET /api/wishes
@@ -127,15 +127,16 @@ router.post('/:id/test-whatsapp', async (req, res) => {
       message: wish.generatedMessage,
       status: 'Pending',
       dispatchType: 'Manual Test',
+      wishId: wish._id,
     });
 
     try {
-      await sendWhatsAppMessage(wish.phoneNumber, wish.generatedMessage);
-      log.status = 'Sent';
-      await log.save();
-      res.json({ success: true, message: `WhatsApp test successfully sent to ${wish.phoneNumber}` });
+      const apiResponse = await sendWhatsAppMessage(wish.phoneNumber, wish.generatedMessage);
+      await applySendSuccessToLog(log, apiResponse);
+      res.json({ success: true, message: `WhatsApp test successfully sent to ${wish.phoneNumber}`, data: apiResponse });
     } catch (apiError) {
       log.status = 'Failed';
+      log.deliveryStatus = 'failed';
       log.errorDetails = apiError.message;
       await log.save();
       throw apiError;

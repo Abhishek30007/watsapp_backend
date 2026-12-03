@@ -10,12 +10,14 @@ const adminAlertRoutes = require('./routes/adminAlertRoutes');
 const whatsappRoutes = require('./routes/whatsappRoutes');
 const importRoutes = require('./routes/importRoutes');
 const { startScheduler } = require('./services/cronScheduler');
+const { getStatusCallbackUrl } = require('./services/whatsappService');
 
 const app = express();
 
 // Middlewares
 app.use(cors());
 app.use(express.json());
+app.use(express.urlencoded({ extended: false })); // Required for Twilio webhook payloads
 
 // API Routes
 app.use('/api/wishes',   wishRoutes);
@@ -36,8 +38,9 @@ app.get('/api/health', (req, res) => {
     features: ['WhatsApp', 'AI Wishes', 'Greeting Cards', 'Wish History', 'Bulk CSV Import'],
     integrations: {
       twilio: {
-        configured: !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_PHONE_NUMBER),
-        phoneNumber: process.env.TWILIO_PHONE_NUMBER || 'Not set'
+        configured: !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && (process.env.TWILIO_WHATSAPP_NUMBER || process.env.TWILIO_PHONE_NUMBER)),
+        phoneNumber: process.env.TWILIO_WHATSAPP_NUMBER || process.env.TWILIO_PHONE_NUMBER || 'Not set',
+        statusCallbackConfigured: Boolean(getStatusCallbackUrl()),
       },
       wappfly: {
         configured: !!process.env.WAPPFLY_API_TOKEN,

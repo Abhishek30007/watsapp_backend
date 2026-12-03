@@ -5,7 +5,7 @@ const { redisConnection } = require('./config/redis');
 const { WISH_QUEUE_NAME } = require('./jobs/wishQueue');
 const Wish = require('./models/Wish');
 const NotificationLog = require('./models/NotificationLog');
-const { sendTwilioWhatsAppMessage, sendWhatsAppMessage } = require('./services/whatsappService');
+const { sendTwilioWhatsAppMessage, sendWhatsAppMessage, applySendSuccessToLog } = require('./services/whatsappService');
 
 console.log('====================================================');
 console.log('   CelebrateMate Distributed Worker Service         ');
@@ -34,25 +34,29 @@ connectDB().then(() => {
           message: generatedMessage,
           status: 'Pending',
           dispatchType: 'BullMQ Worker (Twilio WhatsApp)',
+          wishId: wishId || null,
         });
 
         try {
           // Attempt Twilio WhatsApp delivery
           const twilioRes = await sendTwilioWhatsAppMessage(phoneNumber, generatedMessage);
-          log.status = 'Sent';
-          log.metadata = { twilioSid: twilioRes.sid, attempt: job.attemptsMade + 1 };
-          await log.save();
+          await applySendSuccessToLog(log, twilioRes, {
+            twilioSid: twilioRes.sid,
+            attempt: job.attemptsMade + 1,
+          });
           results.push({ channel: 'whatsapp', success: true });
         } catch (twErr) {
           console.warn(`[Worker] Twilio WhatsApp direct attempt failed: ${twErr.message}`);
           // Fallback to unified sender if configured
           try {
-            await sendWhatsAppMessage(phoneNumber, generatedMessage);
-            log.status = 'Sent';
-            await log.save();
+            const fallbackRes = await sendWhatsAppMessage(phoneNumber, generatedMessage);
+            await applySendSuccessToLog(log, fallbackRes, {
+              attempt: job.attemptsMade + 1,
+            });
             results.push({ channel: 'whatsapp', success: true });
           } catch (finalErr) {
             log.status = 'Failed';
+            log.deliveryStatus = 'failed';
             log.errorDetails = finalErr.message;
             await log.save();
             throw finalErr; // Throw to trigger BullMQ retry

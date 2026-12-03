@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const AdminAlert = require('../models/AdminAlert');
 const NotificationLog = require('../models/NotificationLog');
-const { sendWhatsAppMessage } = require('../services/whatsappService');
+const { sendWhatsAppMessage, applySendSuccessToLog } = require('../services/whatsappService');
 
 // @route   GET /api/admin-alerts
 // @desc    Retrieve all admin alerts sorted by scheduledDate
@@ -141,15 +141,16 @@ router.post('/:id/test-whatsapp', async (req, res) => {
       message: messageBody,
       status: 'Pending',
       dispatchType: 'Manual Test',
+      adminAlertId: alert._id,
     });
 
     try {
-      await sendWhatsAppMessage(toPhoneNumber, messageBody);
-      log.status = 'Sent';
-      await log.save();
-      return res.json({ success: true, message: `Admin test WhatsApp successfully sent to ${toPhoneNumber}` });
+      const apiResponse = await sendWhatsAppMessage(toPhoneNumber, messageBody);
+      await applySendSuccessToLog(log, apiResponse);
+      return res.json({ success: true, message: `Admin test WhatsApp successfully sent to ${toPhoneNumber}`, data: apiResponse });
     } catch (waError) {
       log.status = 'Failed';
+      log.deliveryStatus = 'failed';
       log.errorDetails = waError.message;
       await log.save();
       return res.status(500).json({ success: false, error: waError.message });

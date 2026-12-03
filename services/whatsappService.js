@@ -1,13 +1,60 @@
 const twilio = require('twilio');
 const axios = require('axios');
+const NotificationLog = require('../models/NotificationLog');
+const Wish = require('../models/Wish');
+const AdminAlert = require('../models/AdminAlert');
+
+const DELIVERY_STATUS_RANK = {
+  pending: 0,
+  queued: 1,
+  accepted: 1,
+  sending: 2,
+  sent: 3,
+  delivered: 4,
+  read: 5,
+  failed: 6,
+  undelivered: 6,
+  canceled: 6,
+};
+
+/**
+ * Resolves the public Twilio status callback URL from environment variables.
+ * @returns {string|null}
+ */
+function getStatusCallbackUrl() {
+  if (process.env.TWILIO_STATUS_CALLBACK_URL) {
+    return process.env.TWILIO_STATUS_CALLBACK_URL.trim();
+  }
+  if (process.env.PUBLIC_BASE_URL) {
+    return `${process.env.PUBLIC_BASE_URL.trim().replace(/\/+$/, '')}/api/whatsapp/status-callback`;
+  }
+  return null;
+}
+
+/**
+ * Maps a raw Twilio delivery status string to NotificationLog.status.
+ * @param {string} deliveryStatus
+ * @param {boolean} hasStatusCallback
+ * @returns {'Pending'|'Sent'|'Delivered'|'Read'|'Failed'}
+ */
+function mapTwilioStatusToLogStatus(deliveryStatus, hasStatusCallback = Boolean(getStatusCallbackUrl())) {
+  const normalized = String(deliveryStatus || '').trim().toLowerCase();
+  if (['failed', 'undelivered', 'canceled'].includes(normalized)) return 'Failed';
+  if (normalized === 'read') return 'Read';
+  if (normalized === 'delivered') return 'Delivered';
+  if (normalized === 'sent') return 'Sent';
+  // When queued/accepted/sending: wait in Pending if webhook callbacks are active, else preserve Sent
+  return hasStatusCallback ? 'Pending' : 'Sent';
+}
 
 /**
  * Sends a WhatsApp message via Twilio Programmable Messaging API.
  * @param {string} toPhoneNumber - Recipient's phone number in E.164 (e.g. +919876543210).
  * @param {string} messageText - The body content of the message.
+ * @param {object} [options] - Optional overrides (e.g. statusCallback).
  * @returns {Promise<object>} The Twilio message response object.
  */
-async function sendTwilioWhatsAppMessage(toPhoneNumber, messageText) {
+async function sendTwilioWhatsAppMessage(toPhoneNumber, messageText, options = {}) {
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
   const authToken = process.env.TWILIO_AUTH_TOKEN;
   // Twilio WhatsApp sender format is usually "whatsapp:+14155238886" (sandbox) or customized sender
@@ -21,21 +68,29 @@ async function sendTwilioWhatsAppMessage(toPhoneNumber, messageText) {
 
   const cleanFrom = fromNumber.startsWith('whatsapp:') ? fromNumber : `whatsapp:${fromNumber}`;
   const cleanTo = toPhoneNumber.startsWith('whatsapp:') ? toPhoneNumber : `whatsapp:${toPhoneNumber}`;
+  const statusCallback = options.statusCallback || getStatusCallbackUrl();
 
-  console.log(`[Twilio WhatsApp] Dispatching message from ${cleanFrom} to ${cleanTo}...`);
-  const message = await client.messages.create({
+  const createPayload = {
     from: cleanFrom,
     to: cleanTo,
     body: messageText,
-  });
+  };
+  if (statusCallback) {
+    createPayload.statusCallback = statusCallback;
+  }
+
+  console.log(`[Twilio WhatsApp] Dispatching message from ${cleanFrom} to ${cleanTo}...`);
+  const message = await client.messages.create(createPayload);
 
   console.log(`[Twilio WhatsApp] Sent successfully! SID: ${message.sid}, Status: ${message.status}`);
   return {
+    provider: 'twilio',
     sid: message.sid,
     status: message.status,
     to: message.to,
     from: message.from,
     dateCreated: message.dateCreated,
+    hasStatusCallback: Boolean(statusCallback),
   };
 }
 
@@ -72,9 +127,10 @@ async function sendWappflyWhatsAppMessage(toPhoneNumber, messageText) {
  * Unified WhatsApp dispatcher. Prioritizes Twilio if configured, otherwise falls back to Wappfly.
  * @param {string} toPhoneNumber - Recipient's phone number.
  * @param {string} messageText - The body content of the message.
+ * @param {object} [options] - Optional overrides forwarded to Twilio.
  * @returns {Promise<object>}
  */
-async function sendWhatsAppMessage(toPhoneNumber, messageText) {
+async function sendWhatsAppMessage(toPhoneNumber, messageText, options = {}) {
   if (!toPhoneNumber || typeof toPhoneNumber !== 'string') {
     throw new Error('Recipient phone number must be a non-empty string.');
   }
@@ -85,7 +141,7 @@ async function sendWhatsAppMessage(toPhoneNumber, messageText) {
   // If Twilio credentials are provided, use Twilio
   if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN) {
     try {
-      return await sendTwilioWhatsAppMessage(toPhoneNumber, messageText);
+      return await sendTwilioWhatsAppMessage(toPhoneNumber, messageText, options);
     } catch (twilioErr) {
       console.warn('[WhatsApp Service] Twilio dispatch failed, trying Wappfly fallback if configured...', twilioErr.message);
       if (process.env.WAPPFLY_API_TOKEN) {
@@ -99,8 +155,146 @@ async function sendWhatsAppMessage(toPhoneNumber, messageText) {
   return await sendWappflyWhatsAppMessage(toPhoneNumber, messageText);
 }
 
+/**
+ * Updates and saves a NotificationLog document with the provider API response.
+ * @param {import('mongoose').Document} log
+ * @param {object} apiResponse
+ * @param {object} [extraMetadata]
+ */
+async function applySendSuccessToLog(log, apiResponse, extraMetadata = null) {
+  if (apiResponse?.sid) {
+    const rawStatus = String(apiResponse.status || 'queued').trim().toLowerCase();
+    log.twilioSid = apiResponse.sid;
+    log.deliveryStatus = rawStatus;
+    log.status = mapTwilioStatusToLogStatus(rawStatus, apiResponse.hasStatusCallback);
+  } else {
+    log.deliveryStatus = 'sent';
+    log.status = 'Sent';
+  }
+  if (extraMetadata) {
+    log.metadata = { ...(log.metadata || {}), ...extraMetadata };
+  }
+  await log.save();
+  return log;
+}
+
+/**
+ * Idempotently applies a Twilio StatusCallback event (2 -> 1) to NotificationLog and linked records.
+ * @param {object} params
+ * @param {string} params.messageSid
+ * @param {string} params.messageStatus
+ * @param {string} [params.errorCode]
+ * @param {string} [params.errorMessage]
+ * @returns {Promise<object>}
+ */
+async function applyTwilioWebhookUpdate({ messageSid, messageStatus, errorCode = '', errorMessage = '' }) {
+  const sid = String(messageSid || '').trim();
+  const normalizedStatus = String(messageStatus || '').trim().toLowerCase();
+
+  if (!sid || !normalizedStatus) {
+    return { matched: false, updated: false, reason: 'missing_sid_or_status' };
+  }
+
+  const log = await NotificationLog.findOne({ twilioSid: sid });
+  if (!log) {
+    return { matched: false, updated: false, reason: 'log_not_found' };
+  }
+
+  const currentStatus = String(log.deliveryStatus || 'pending').trim().toLowerCase();
+  const currentRank = DELIVERY_STATUS_RANK[currentStatus] ?? 0;
+  const incomingRank = DELIVERY_STATUS_RANK[normalizedStatus];
+
+  if (incomingRank === undefined) {
+    return { matched: true, updated: false, reason: 'unknown_status', log };
+  }
+
+  // Ignore duplicate retries or out-of-order stale callbacks (e.g., "sent" arriving after "delivered")
+  if (incomingRank < currentRank || (incomingRank === currentRank && currentStatus === normalizedStatus)) {
+    return { matched: true, updated: false, reason: 'duplicate_or_stale', log };
+  }
+
+  log.deliveryStatus = normalizedStatus;
+  log.status = mapTwilioStatusToLogStatus(normalizedStatus, true);
+  log.lastWebhookAt = new Date();
+
+  const isFailure = ['failed', 'undelivered', 'canceled'].includes(normalizedStatus);
+  if (isFailure) {
+    if (errorCode) {
+      log.errorCode = String(errorCode);
+    }
+    const detailParts = [];
+    if (errorCode) detailParts.push(`Twilio Error ${errorCode}`);
+    detailParts.push(errorMessage || `WhatsApp delivery ${normalizedStatus}`);
+    log.errorDetails = detailParts.join(': ');
+  }
+
+  await log.save();
+
+  if (isFailure) {
+    if (log.wishId) {
+      await Wish.findByIdAndUpdate(log.wishId, { status: 'FAILED' });
+    }
+    if (log.adminAlertId) {
+      await AdminAlert.findByIdAndUpdate(log.adminAlertId, { status: 'FAILED' });
+    }
+  }
+
+  return { matched: true, updated: true, log };
+}
+
+/**
+ * Pull-reconciliation helper: queries Twilio REST API for recent non-terminal logs
+ * in case a statusCallback webhook (2 -> 1) was missed during downtime.
+ * @param {object} [options]
+ * @param {number} [options.limit=50]
+ * @returns {Promise<{checked: number, updated: number, errors: number}>}
+ */
+async function syncPendingTwilioStatuses({ limit = 50 } = {}) {
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+
+  if (!accountSid || !authToken) {
+    throw new Error('Twilio credentials (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN) are not configured.');
+  }
+
+  const client = twilio(accountSid, authToken);
+  const pendingLogs = await NotificationLog.find({
+    twilioSid: { $ne: '' },
+    status: { $in: ['Pending', 'Sent'] },
+  })
+    .sort({ timestamp: -1 })
+    .limit(limit);
+
+  let updated = 0;
+  let errors = 0;
+
+  for (const log of pendingLogs) {
+    try {
+      const msg = await client.messages(log.twilioSid).fetch();
+      const result = await applyTwilioWebhookUpdate({
+        messageSid: msg.sid,
+        messageStatus: msg.status,
+        errorCode: msg.errorCode ? String(msg.errorCode) : '',
+        errorMessage: msg.errorMessage || '',
+      });
+      if (result.updated) updated += 1;
+    } catch (err) {
+      errors += 1;
+      console.warn(`[Twilio Sync] Failed to fetch status for SID ${log.twilioSid}:`, err.message);
+    }
+  }
+
+  return { checked: pendingLogs.length, updated, errors };
+}
+
 module.exports = {
+  DELIVERY_STATUS_RANK,
+  getStatusCallbackUrl,
+  mapTwilioStatusToLogStatus,
   sendWhatsAppMessage,
   sendTwilioWhatsAppMessage,
   sendWappflyWhatsAppMessage,
+  applySendSuccessToLog,
+  applyTwilioWebhookUpdate,
+  syncPendingTwilioStatuses,
 };

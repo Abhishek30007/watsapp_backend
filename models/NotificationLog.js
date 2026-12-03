@@ -17,12 +17,44 @@ const notificationLogSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['Sent', 'Failed', 'Pending'],
+    enum: ['Pending', 'Sent', 'Delivered', 'Read', 'Failed'],
     default: 'Pending',
+  },
+  twilioSid: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  deliveryStatus: {
+    type: String,
+    default: 'pending',
+    trim: true,
+  },
+  errorCode: {
+    type: String,
+    default: '',
+  },
+  lastWebhookAt: {
+    type: Date,
+    default: null,
+  },
+  wishId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Wish',
+    default: null,
+  },
+  adminAlertId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'AdminAlert',
+    default: null,
+  },
+  metadata: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
   },
   dispatchType: {
     type: String,
-    enum: ['Automated Cron', 'Manual Test'],
+    enum: ['Automated Cron', 'Manual Test', 'BullMQ Worker (Twilio WhatsApp)'],
     required: true,
   },
   timestamp: {
@@ -46,5 +78,6 @@ const notificationLogSchema = new mongoose.Schema({
 });
 
 notificationLogSchema.index({ status: 1, timestamp: -1 });
+notificationLogSchema.index({ twilioSid: 1 }, { sparse: true });
 
 module.exports = mongoose.model('NotificationLog', notificationLogSchema);

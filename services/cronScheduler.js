@@ -2,7 +2,7 @@ const cron = require('node-cron');
 const Wish = require('../models/Wish');
 const AdminAlert = require('../models/AdminAlert');
 const NotificationLog = require('../models/NotificationLog');
-const { sendWhatsAppMessage } = require('./whatsappService');
+const { sendWhatsAppMessage, applySendSuccessToLog } = require('./whatsappService');
 
 function startScheduler() {
   console.log('[Scheduler] Background worker initialized. Checking for event matches every minute...');
@@ -37,14 +37,15 @@ function startScheduler() {
                 channel: 'WhatsApp',
                 message: wish.generatedMessage,
                 status: 'Pending',
-                dispatchType: 'Automated Cron'
+                dispatchType: 'Automated Cron',
+                wishId: wish._id,
               });
               try {
-                await sendWhatsAppMessage(wish.phoneNumber, wish.generatedMessage);
-                log.status = 'Sent';
-                await log.save();
+                const apiResponse = await sendWhatsAppMessage(wish.phoneNumber, wish.generatedMessage);
+                await applySendSuccessToLog(log, apiResponse);
               } catch (err) {
                 log.status = 'Failed';
+                log.deliveryStatus = 'failed';
                 log.errorDetails = err.message;
                 await log.save();
                 throw err;
@@ -86,14 +87,15 @@ function startScheduler() {
                 channel: 'WhatsApp',
                 message: alertMessage,
                 status: 'Pending',
-                dispatchType: 'Automated Cron'
+                dispatchType: 'Automated Cron',
+                adminAlertId: alert._id,
               });
               try {
-                await sendWhatsAppMessage(alert.adminPhoneNumber, alertMessage);
-                log.status = 'Sent';
-                await log.save();
+                const apiResponse = await sendWhatsAppMessage(alert.adminPhoneNumber, alertMessage);
+                await applySendSuccessToLog(log, apiResponse);
               } catch (err) {
                 log.status = 'Failed';
+                log.deliveryStatus = 'failed';
                 log.errorDetails = err.message;
                 await log.save();
                 throw err;

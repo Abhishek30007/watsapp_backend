@@ -1,7 +1,7 @@
 const express = require('express');
 const router  = express.Router();
 const NotificationLog = require('../models/NotificationLog');
-const { sendWhatsAppMessage } = require('../services/whatsappService');
+const { sendWhatsAppMessage, applySendSuccessToLog } = require('../services/whatsappService');
 
 // @route   GET /api/logs
 // @desc    Fetch paginated wish/delivery history logs
@@ -46,30 +46,34 @@ router.post('/:id/retry', async (req, res) => {
     const log = await NotificationLog.findById(req.params.id);
     if (!log) return res.status(404).json({ success: false, message: 'Log entry not found.' });
 
-    if (log.status === 'Sent') {
-      return res.status(400).json({ success: false, message: 'This message was already sent. Cannot retry.' });
+    if (['Sent', 'Delivered', 'Read'].includes(log.status)) {
+      return res.status(400).json({ success: false, message: `This message is already ${log.status}. Cannot retry.` });
     }
 
-    log.status       = 'Pending';
-    log.errorDetails = '';
+    log.status         = 'Pending';
+    log.deliveryStatus = 'pending';
+    log.errorCode      = '';
+    log.errorDetails   = '';
     await log.save();
 
     try {
-      await sendWhatsAppMessage(log.phoneNumber, log.message);
-      log.status = 'Sent';
+      const apiResponse = await sendWhatsAppMessage(log.phoneNumber, log.message);
+      log.timestamp = new Date();
+      await applySendSuccessToLog(log, apiResponse);
     } catch (sendErr) {
-      log.status       = 'Failed';
-      log.errorDetails = sendErr.message;
+      log.status         = 'Failed';
+      log.deliveryStatus = 'failed';
+      log.errorDetails   = sendErr.message;
+      log.timestamp      = new Date();
+      await log.save();
     }
 
-    log.timestamp = new Date();
-    await log.save();
-
     res.json({
-      success: log.status === 'Sent',
+      success: log.status !== 'Failed',
       status: log.status,
-      message: log.status === 'Sent'
-        ? `Retry successful! Message sent via ${log.channel}.`
+      deliveryStatus: log.deliveryStatus,
+      message: log.status !== 'Failed'
+        ? `Retry successful! Message dispatched via ${log.channel} (${log.status}).`
         : `Retry failed: ${log.errorDetails}`,
     });
   } catch (err) {
