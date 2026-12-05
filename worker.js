@@ -15,7 +15,6 @@ const {
   getScheduledTimestamp,
 } = require('./jobs/notificationQueue');
 const Wish = require('./models/Wish');
-const AdminAlert = require('./models/AdminAlert');
 const NotificationLog = require('./models/NotificationLog');
 const {
   sendTwilioWhatsAppMessage,
@@ -31,7 +30,6 @@ console.log('====================================================');
 
 function getModelByType(entityType) {
   if (entityType === 'wish') return Wish;
-  if (entityType === 'adminAlert') return AdminAlert;
   return null;
 }
 
@@ -40,34 +38,21 @@ function isConfiguredToken(val, placeholderPrefix = 'your_') {
 }
 
 function buildPayloadFromDoc(entityType, doc) {
-  if (entityType === 'wish') {
-    return {
-      recipientLabel: `${doc.contactName} (${doc.phoneNumber})`,
-      phoneNumber: doc.phoneNumber,
-      messageText: doc.generatedMessage,
-      channels: doc.channels,
-      linkField: { wishId: doc._id, adminAlertId: null },
-    };
-  }
-  const messageText = `Admin Alert: ${doc.title}. Time: ${doc.scheduledTime}. Notes: ${doc.notes || 'None'}`;
   return {
-    recipientLabel: `${doc.adminName} (${doc.adminPhoneNumber})`,
-    phoneNumber: doc.adminPhoneNumber,
-    messageText,
+    recipientLabel: `${doc.contactName} (${doc.phoneNumber})`,
+    phoneNumber: doc.phoneNumber,
+    messageText: doc.generatedMessage,
     channels: doc.channels,
-    linkField: { wishId: null, adminAlertId: doc._id },
+    linkField: { wishId: doc._id },
   };
 }
 
 /**
  * On worker startup, ensures any upcoming (or recently due within 15 min) PENDING
- * Wish or AdminAlert in MongoDB has a corresponding scheduled job in Redis.
+ * Wish in MongoDB has a corresponding scheduled job in Redis.
  */
 async function recoverPendingEvents() {
-  const [pendingWishes, pendingAlerts] = await Promise.all([
-    Wish.find({ status: 'PENDING' }),
-    AdminAlert.find({ status: 'PENDING' }),
-  ]);
+  const pendingWishes = await Wish.find({ status: 'PENDING' });
 
   const MAX_PAST_GRACE_MS = 15 * 60 * 1000;
   let scheduledCount = 0;
@@ -87,17 +72,9 @@ async function recoverPendingEvents() {
     await scheduleDispatchInRedis('wish', wish);
     scheduledCount += 1;
   }
-  for (const alert of pendingAlerts) {
-    if (!isWithinGraceOrFuture(alert)) {
-      skippedExpired += 1;
-      continue;
-    }
-    await scheduleDispatchInRedis('adminAlert', alert);
-    scheduledCount += 1;
-  }
 
   console.log(
-    `[Worker Recovery] Synced ${scheduledCount} pending item(s) into Redis (skipped ${skippedExpired} expired past-due item(s)).`
+    `[Worker Recovery] Synced ${scheduledCount} pending wish(es) into Redis (skipped ${skippedExpired} expired past-due item(s)).`
   );
 }
 

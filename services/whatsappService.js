@@ -2,7 +2,6 @@ const twilio = require('twilio');
 const axios = require('axios');
 const NotificationLog = require('../models/NotificationLog');
 const Wish = require('../models/Wish');
-const AdminAlert = require('../models/AdminAlert');
 
 const DELIVERY_STATUS_RANK = {
   pending: 0,
@@ -285,9 +284,6 @@ async function applyTwilioWebhookUpdate({ messageSid, messageStatus, errorCode =
   if (isFailure) {
     if (log.wishId) {
       await Wish.findByIdAndUpdate(log.wishId, { status: 'FAILED' });
-    }
-    if (log.adminAlertId) {
-      await AdminAlert.findByIdAndUpdate(log.adminAlertId, { status: 'FAILED' });
     }
   }
 

@@ -43,11 +43,6 @@ const notificationLogSchema = new mongoose.Schema({
     ref: 'Wish',
     default: null,
   },
-  adminAlertId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'AdminAlert',
-    default: null,
-  },
   metadata: {
     type: mongoose.Schema.Types.Mixed,
     default: null,

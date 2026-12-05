@@ -6,7 +6,6 @@ const wishRoutes     = require('./routes/wishRoutes');
 const aiRoutes       = require('./routes/aiRoutes');
 const cardRoutes     = require('./routes/cardRoutes');
 const logRoutes      = require('./routes/logRoutes');
-const adminAlertRoutes = require('./routes/adminAlertRoutes');
 const whatsappRoutes = require('./routes/whatsappRoutes');
 const importRoutes = require('./routes/importRoutes');
 const { getStatusCallbackUrl } = require('./services/whatsappService');
@@ -25,7 +24,6 @@ app.use('/api/contacts', wishRoutes); // Alias for compatibility
 app.use('/api/ai',       aiRoutes);
 app.use('/api/card',     cardRoutes);
 app.use('/api/logs',     logRoutes);
-app.use('/api/admin-alerts', adminAlertRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/import',   importRoutes);
 
