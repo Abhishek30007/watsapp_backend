@@ -3,6 +3,7 @@ const router = express.Router();
 const AdminAlert = require('../models/AdminAlert');
 const NotificationLog = require('../models/NotificationLog');
 const { sendWhatsAppMessage, applySendSuccessToLog } = require('../services/whatsappService');
+const { publishIngestEvent } = require('../jobs/notificationQueue');
 
 // @route   GET /api/admin-alerts
 // @desc    Retrieve all admin alerts sorted by scheduledDate
@@ -32,6 +33,18 @@ router.post('/', async (req, res) => {
       channels,
     });
     const savedAlert = await newAlert.save();
+
+    try {
+      await publishIngestEvent({
+        entityType: 'adminAlert',
+        action: 'schedule',
+        entityId: savedAlert._id,
+        scheduleVersion: savedAlert.scheduleVersion,
+      });
+    } catch (queueErr) {
+      console.warn('[Redis Ingest Warning] Could not enqueue adminAlert ingest event:', queueErr.message);
+    }
+
     res.status(201).json(savedAlert);
   } catch (error) {
     console.error('[POST /api/admin-alerts Error]:', error);
@@ -60,8 +73,22 @@ router.put('/:id', async (req, res) => {
     if (notes !== undefined) alert.notes = notes;
     if (channels !== undefined) alert.channels = channels;
     if (status !== undefined) alert.status = status;
+    alert.scheduleVersion = (alert.scheduleVersion || 1) + 1;
+    alert.claimedJobId = null;
 
     const updatedAlert = await alert.save();
+
+    try {
+      await publishIngestEvent({
+        entityType: 'adminAlert',
+        action: updatedAlert.status === 'PENDING' ? 'schedule' : 'cancel',
+        entityId: updatedAlert._id,
+        scheduleVersion: updatedAlert.scheduleVersion,
+      });
+    } catch (queueErr) {
+      console.warn('[Redis Ingest Warning] Could not publish adminAlert update event:', queueErr.message);
+    }
+
     res.json(updatedAlert);
   } catch (error) {
     console.error('[PUT /api/admin-alerts/:id Error]:', error);
@@ -79,6 +106,16 @@ router.delete('/:id', async (req, res) => {
   try {
     const alert = await AdminAlert.findById(req.params.id);
     if (!alert) return res.status(404).json({ message: 'Admin alert not found' });
+    try {
+      await publishIngestEvent({
+        entityType: 'adminAlert',
+        action: 'cancel',
+        entityId: alert._id,
+        scheduleVersion: alert.scheduleVersion || 1,
+      });
+    } catch (queueErr) {
+      console.warn('[Redis Ingest Warning] Could not publish adminAlert cancel event:', queueErr.message);
+    }
     await alert.deleteOne();
     res.json({ message: 'Admin alert successfully deleted' });
   } catch (error) {
@@ -145,7 +182,9 @@ router.post('/:id/test-whatsapp', async (req, res) => {
     });
 
     try {
-      const apiResponse = await sendWhatsAppMessage(toPhoneNumber, messageBody);
+      const apiResponse = await sendWhatsAppMessage(toPhoneNumber, messageBody, {
+        logId: log._id.toString(),
+      });
       await applySendSuccessToLog(log, apiResponse);
       return res.json({ success: true, message: `Admin test WhatsApp successfully sent to ${toPhoneNumber}`, data: apiResponse });
     } catch (waError) {

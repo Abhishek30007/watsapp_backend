@@ -43,8 +43,16 @@ const adminAlertSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['PENDING', 'FIRED', 'FAILED'],
+    enum: ['PENDING', 'PROCESSING', 'FIRED', 'FAILED'],
     default: 'PENDING',
+  },
+  scheduleVersion: {
+    type: Number,
+    default: 1,
+  },
+  claimedJobId: {
+    type: String,
+    default: null,
   },
 }, {
   timestamps: true,

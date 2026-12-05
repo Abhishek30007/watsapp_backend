@@ -2,7 +2,7 @@ const express = require('express');
 const multer  = require('multer');
 const router  = express.Router();
 const Wish = require('../models/Wish');
-const { scheduleWishJob } = require('../jobs/wishQueue');
+const { publishIngestEvent } = require('../jobs/notificationQueue');
 
 // Use memory storage for CSV parsing
 const upload = multer({
@@ -129,11 +129,16 @@ router.post('/csv', upload.single('file'), async (req, res) => {
           status: 'PENDING',
         });
 
-        // Automatically enqueue into BullMQ delayed job queue
+        // Push ingest event into Redis so worker.js schedules it
         try {
-          await scheduleWishJob(newWish);
+          await publishIngestEvent({
+            entityType: 'wish',
+            action: 'schedule',
+            entityId: newWish._id,
+            scheduleVersion: newWish.scheduleVersion,
+          });
         } catch (queueErr) {
-          console.warn(`[Bulk Import] Could not enqueue BullMQ job for ${newWish._id}:`, queueErr.message);
+          console.warn(`[Bulk Import] Could not publish Redis ingest event for ${newWish._id}:`, queueErr.message);
         }
 
         results.imported++;

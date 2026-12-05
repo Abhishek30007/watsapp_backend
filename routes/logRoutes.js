@@ -57,7 +57,9 @@ router.post('/:id/retry', async (req, res) => {
     await log.save();
 
     try {
-      const apiResponse = await sendWhatsAppMessage(log.phoneNumber, log.message);
+      const apiResponse = await sendWhatsAppMessage(log.phoneNumber, log.message, {
+        logId: log._id.toString(),
+      });
       log.timestamp = new Date();
       await applySendSuccessToLog(log, apiResponse);
     } catch (sendErr) {

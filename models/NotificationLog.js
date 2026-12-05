@@ -54,7 +54,13 @@ const notificationLogSchema = new mongoose.Schema({
   },
   dispatchType: {
     type: String,
-    enum: ['Automated Cron', 'Manual Test', 'BullMQ Worker (Twilio WhatsApp)'],
+    enum: [
+      'Automated Cron',
+      'Manual Test',
+      'BullMQ Worker (Twilio WhatsApp)',
+      'BullMQ Worker (Wappfly WhatsApp)',
+      'BullMQ Worker',
+    ],
     required: true,
   },
   timestamp: {

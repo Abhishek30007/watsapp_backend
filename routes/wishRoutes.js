@@ -3,7 +3,7 @@ const router = express.Router();
 const Wish = require('../models/Wish');
 const NotificationLog = require('../models/NotificationLog');
 const { sendWhatsAppMessage, applySendSuccessToLog } = require('../services/whatsappService');
-const { scheduleWishJob, removeWishJob } = require('../jobs/wishQueue');
+const { publishIngestEvent } = require('../jobs/notificationQueue');
 
 // @route   GET /api/wishes
 // @desc    Retrieve all scheduled wishes sorted by scheduledDate
@@ -34,11 +34,16 @@ router.post('/', async (req, res) => {
     });
     const savedWish = await newWish.save();
 
-    // Enqueue into BullMQ with calculated delay
+    // Hand off scheduling event to worker.js via Redis ingest queue
     try {
-      await scheduleWishJob(savedWish);
+      await publishIngestEvent({
+        entityType: 'wish',
+        action: 'schedule',
+        entityId: savedWish._id,
+        scheduleVersion: savedWish.scheduleVersion,
+      });
     } catch (queueErr) {
-      console.warn('[BullMQ Queue Warning] Could not enqueue job immediately (Redis may be offline):', queueErr.message);
+      console.warn('[Redis Ingest Warning] Could not enqueue wish ingest event:', queueErr.message);
     }
 
     res.status(201).json(savedWish);
@@ -69,18 +74,21 @@ router.put('/:id', async (req, res) => {
     if (generatedMessage !== undefined) wish.generatedMessage = generatedMessage;
     if (channels !== undefined) wish.channels = channels;
     if (status !== undefined) wish.status = status;
+    wish.scheduleVersion = (wish.scheduleVersion || 1) + 1;
+    wish.claimedJobId = null;
 
     const updatedWish = await wish.save();
 
-    // Reschedule in BullMQ if status is PENDING
-    if (updatedWish.status === 'PENDING') {
-      try {
-        await scheduleWishJob(updatedWish);
-      } catch (queueErr) {
-        console.warn('[BullMQ Queue Warning] Could not reschedule job in Redis:', queueErr.message);
-      }
-    } else {
-      await removeWishJob(updatedWish._id);
+    // Hand off reschedule/cancel event to worker.js via Redis
+    try {
+      await publishIngestEvent({
+        entityType: 'wish',
+        action: updatedWish.status === 'PENDING' ? 'schedule' : 'cancel',
+        entityId: updatedWish._id,
+        scheduleVersion: updatedWish.scheduleVersion,
+      });
+    } catch (queueErr) {
+      console.warn('[Redis Ingest Warning] Could not publish wish update event:', queueErr.message);
     }
 
     res.json(updatedWish);
@@ -101,8 +109,17 @@ router.delete('/:id', async (req, res) => {
     const wish = await Wish.findById(req.params.id);
     if (!wish) return res.status(404).json({ message: 'Scheduled wish not found' });
     
-    // Remove from BullMQ queue
-    await removeWishJob(wish._id);
+    // Notify worker.js via Redis to cancel scheduled dispatch
+    try {
+      await publishIngestEvent({
+        entityType: 'wish',
+        action: 'cancel',
+        entityId: wish._id,
+        scheduleVersion: wish.scheduleVersion || 1,
+      });
+    } catch (queueErr) {
+      console.warn('[Redis Ingest Warning] Could not publish wish cancel event:', queueErr.message);
+    }
     await wish.deleteOne();
     res.json({ message: 'Scheduled wish successfully deleted' });
   } catch (error) {
@@ -131,7 +148,9 @@ router.post('/:id/test-whatsapp', async (req, res) => {
     });
 
     try {
-      const apiResponse = await sendWhatsAppMessage(wish.phoneNumber, wish.generatedMessage);
+      const apiResponse = await sendWhatsAppMessage(wish.phoneNumber, wish.generatedMessage, {
+        logId: log._id.toString(),
+      });
       await applySendSuccessToLog(log, apiResponse);
       res.json({ success: true, message: `WhatsApp test successfully sent to ${wish.phoneNumber}`, data: apiResponse });
     } catch (apiError) {

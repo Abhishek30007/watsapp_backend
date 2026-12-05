@@ -70,7 +70,9 @@ router.post('/send-test', async (req, res) => {
 
   try {
     console.log(`[WhatsApp Route] Dispatching test WhatsApp to: ${toPhoneNumber}`);
-    const apiResponse = await sendWhatsAppMessage(toPhoneNumber, messageText);
+    const apiResponse = await sendWhatsAppMessage(toPhoneNumber, messageText, {
+      logId: log._id.toString(),
+    });
 
     await applySendSuccessToLog(log, apiResponse);
 
@@ -111,6 +113,7 @@ router.post('/status-callback', async (req, res) => {
     const messageStatus = req.body.MessageStatus || req.body.SmsStatus;
     const errorCode = req.body.ErrorCode || '';
     const errorMessage = req.body.ErrorMessage || '';
+    const logId = req.query.logId || '';
 
     if (!messageSid || !messageStatus) {
       return res.status(400).json({
@@ -124,6 +127,7 @@ router.post('/status-callback', async (req, res) => {
       messageStatus,
       errorCode,
       errorMessage,
+      logId,
     });
 
     console.log(

@@ -5,9 +5,10 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "start:worker": "node worker.js",
     "dev": "nodemon server.js",
-    "start:api": "nodemon server.js",
-    "start:worker": "nodemon worker.js",
+    "dev:api": "nodemon server.js",
+    "dev:worker": "nodemon worker.js",
     "test:twilio": "node test-twilio.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
@@ -26,7 +27,6 @@
     "ioredis": "^6.0.0",
     "mongoose": "^9.8.0",
     "multer": "^2.2.0",
-    "node-cron": "^4.6.0",
     "twilio": "^6.0.2"
   },
   "devDependencies": {

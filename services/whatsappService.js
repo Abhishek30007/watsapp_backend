@@ -19,16 +19,49 @@ const DELIVERY_STATUS_RANK = {
 
 /**
  * Resolves the public Twilio status callback URL from environment variables.
+ * Optionally appends ?logId=<id> to avoid webhook-before-save race conditions.
+ * @param {string} [logId]
  * @returns {string|null}
  */
-function getStatusCallbackUrl() {
+function getStatusCallbackUrl(logId = '') {
+  let base = null;
   if (process.env.TWILIO_STATUS_CALLBACK_URL) {
-    return process.env.TWILIO_STATUS_CALLBACK_URL.trim();
+    base = process.env.TWILIO_STATUS_CALLBACK_URL.trim();
+  } else if (process.env.PUBLIC_BASE_URL) {
+    base = `${process.env.PUBLIC_BASE_URL.trim().replace(/\/+$/, '')}/api/whatsapp/status-callback`;
   }
-  if (process.env.PUBLIC_BASE_URL) {
-    return `${process.env.PUBLIC_BASE_URL.trim().replace(/\/+$/, '')}/api/whatsapp/status-callback`;
-  }
-  return null;
+  if (!base) return null;
+  if (!logId) return base;
+  const separator = base.includes('?') ? '&' : '?';
+  return `${base}${separator}logId=${encodeURIComponent(String(logId))}`;
+}
+
+function isTimeoutError(err) {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    err.code === 'ECONNABORTED' ||
+    err.code === 'ETIMEDOUT' ||
+    err.isTimeout === true ||
+    msg.includes('timeout') ||
+    msg.includes('timed out')
+  );
+}
+
+function withTimeout(promise, timeoutMs, label = 'External API request') {
+  if (!timeoutMs || timeoutMs <= 0) return promise;
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+      err.code = 'ETIMEDOUT';
+      err.isTimeout = true;
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 /**
@@ -68,7 +101,8 @@ async function sendTwilioWhatsAppMessage(toPhoneNumber, messageText, options = {
 
   const cleanFrom = fromNumber.startsWith('whatsapp:') ? fromNumber : `whatsapp:${fromNumber}`;
   const cleanTo = toPhoneNumber.startsWith('whatsapp:') ? toPhoneNumber : `whatsapp:${toPhoneNumber}`;
-  const statusCallback = options.statusCallback || getStatusCallbackUrl();
+  const statusCallback = options.statusCallback || getStatusCallbackUrl(options.logId || '');
+  const timeoutMs = options.timeoutMs || 15000;
 
   const createPayload = {
     from: cleanFrom,
@@ -80,7 +114,11 @@ async function sendTwilioWhatsAppMessage(toPhoneNumber, messageText, options = {
   }
 
   console.log(`[Twilio WhatsApp] Dispatching message from ${cleanFrom} to ${cleanTo}...`);
-  const message = await client.messages.create(createPayload);
+  const message = await withTimeout(
+    client.messages.create(createPayload),
+    timeoutMs,
+    'Twilio WhatsApp API'
+  );
 
   console.log(`[Twilio WhatsApp] Sent successfully! SID: ${message.sid}, Status: ${message.status}`);
   return {
@@ -119,8 +157,11 @@ async function sendWappflyWhatsAppMessage(toPhoneNumber, messageText) {
     text: messageText,
   };
 
-  const response = await axios.post(url, data, { headers });
-  return response.data;
+  const response = await axios.post(url, data, { headers, timeout: 15000 });
+  return {
+    provider: 'wappfly',
+    ...(typeof response.data === 'object' && response.data !== null ? response.data : { raw: response.data }),
+  };
 }
 
 /**
@@ -139,6 +180,7 @@ async function sendWhatsAppMessage(toPhoneNumber, messageText, options = {}) {
   }
 
   // If Twilio credentials are provided, use Twilio
+  // if twillo is down then send to wappfly
   if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN) {
     try {
       return await sendTwilioWhatsAppMessage(toPhoneNumber, messageText, options);
@@ -187,7 +229,7 @@ async function applySendSuccessToLog(log, apiResponse, extraMetadata = null) {
  * @param {string} [params.errorMessage]
  * @returns {Promise<object>}
  */
-async function applyTwilioWebhookUpdate({ messageSid, messageStatus, errorCode = '', errorMessage = '' }) {
+async function applyTwilioWebhookUpdate({ messageSid, messageStatus, errorCode = '', errorMessage = '', logId = '' }) {
   const sid = String(messageSid || '').trim();
   const normalizedStatus = String(messageStatus || '').trim().toLowerCase();
 
@@ -195,7 +237,17 @@ async function applyTwilioWebhookUpdate({ messageSid, messageStatus, errorCode =
     return { matched: false, updated: false, reason: 'missing_sid_or_status' };
   }
 
-  const log = await NotificationLog.findOne({ twilioSid: sid });
+  let log = await NotificationLog.findOne({ twilioSid: sid });
+  if (!log && logId) {
+    try {
+      log = await NotificationLog.findById(String(logId).trim());
+      if (log && !log.twilioSid) {
+        log.twilioSid = sid;
+      }
+    } catch (lookupErr) {
+      // Ignore invalid ObjectId format
+    }
+  }
   if (!log) {
     return { matched: false, updated: false, reason: 'log_not_found' };
   }
@@ -290,6 +342,7 @@ async function syncPendingTwilioStatuses({ limit = 50 } = {}) {
 module.exports = {
   DELIVERY_STATUS_RANK,
   getStatusCallbackUrl,
+  isTimeoutError,
   mapTwilioStatusToLogStatus,
   sendWhatsAppMessage,
   sendTwilioWhatsAppMessage,
